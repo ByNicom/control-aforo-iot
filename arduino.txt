@@ -1,0 +1,120 @@
+#include <SoftwareSerial.h>
+
+// Puerto virtual para ESP-01
+SoftwareSerial esp01(6, 7); 
+
+// Pines y variables
+const int trigEntrada = 2;
+const int echoEntrada = 3;
+const int pinAnalogoSalida = A0;
+const int ledVerde = 8;
+const int ledAmarillo = 9;
+const int ledRojo = 10;
+
+int contador = 0;
+const int limiteAviso = 5;  
+const int limiteMaximo = 9;
+const int umbralDigitalCM = 50;
+const int umbralAnalogoADC = 200;
+int estadoActual = 0;
+
+// --- DATOS DE RED Y SERVIDOR ---
+const String WIFI_SSID = "Nicoa56";
+const String WIFI_PASS = "12345677";
+const String IP_PC = "192.168.1.87"; 
+
+void setup() {
+  Serial.begin(9600);
+  esp01.begin(9600);
+  
+  pinMode(trigEntrada, OUTPUT); 
+  pinMode(echoEntrada, INPUT);
+  pinMode(ledVerde, OUTPUT);
+  pinMode(ledAmarillo, OUTPUT);
+  pinMode(ledRojo, OUTPUT);
+  
+  actualizarSemaforo();
+  
+  Serial.println("--- INICIALIZANDO SISTEMA ---");
+  enviarComandoAT("AT+RST", 2000);
+  enviarComandoAT("AT+CWMODE=1", 1000);
+  
+  String comandoConectar = "AT+CWJAP=\"" + WIFI_SSID + "\",\"" + WIFI_PASS + "\"";
+  enviarComandoAT(comandoConectar, 7000); 
+  
+  Serial.println("--- SISTEMA LISTO ---");
+}
+
+void loop() {
+  bool preseteEntrada = (medirHC04() < umbralDigitalCM);
+  bool presenteSalida  = comprobarUS016_Cerca();
+
+  switch (estadoActual) {
+    case 0:
+      if (preseteEntrada && !presenteSalida) estadoActual = 1;
+      else if (presenteSalida && !preseteEntrada) estadoActual = 2;
+      break;
+
+    case 1:
+      if (presenteSalida) {
+        while (medirHC04() < umbralDigitalCM || comprobarUS016_Cerca()) delay(10);
+        contador++;
+        registrarEvento("-> INGRESO");
+        estadoActual = 0; 
+      }
+      else if (!preseteEntrada && !presenteSalida) estadoActual = 0;
+      break;
+
+    case 2:
+      if (preseteEntrada) {
+        while (medirHC04() < umbralDigitalCM || comprobarUS016_Cerca()) delay(10);
+        if (contador > 0) contador--;
+        registrarEvento("<- SALIDA");
+        estadoActual = 0; 
+      }
+      else if (!preseteEntrada && !presenteSalida) estadoActual = 0;
+      break;
+  }
+  delay(50); 
+}
+
+void registrarEvento(String tipo) {
+  Serial.println(tipo + " | Aforo: " + String(contador));
+  actualizarSemaforo();
+  enviarAforoInternet(contador);
+}
+
+// Envío simplificado vía TCP al Bridge.py
+void enviarAforoInternet(int valor) {
+  String cmdStart = "AT+CIPSTART=\"TCP\",\"" + IP_PC + "\",9011";
+  enviarComandoAT(cmdStart, 2000);
+  
+  String msg = "aforo=" + String(valor);
+  enviarComandoAT("AT+CIPSEND=" + String(msg.length()), 1000);
+  enviarComandoAT(msg, 1000);
+  enviarComandoAT("AT+CIPCLOSE", 500);
+}
+
+long medirHC04() {
+  digitalWrite(trigEntrada, LOW); delayMicroseconds(2);
+  digitalWrite(trigEntrada, HIGH); delayMicroseconds(10);
+  digitalWrite(trigEntrada, LOW);
+  long dur = pulseIn(echoEntrada, HIGH, 30000);
+  return (dur == 0) ? 400 : dur * 0.034 / 2;
+}
+
+bool comprobarUS016_Cerca() {
+  return (analogRead(pinAnalogoSalida) < umbralAnalogoADC);
+}
+
+void enviarComandoAT(String cmd, int espera) {
+  esp01.println(cmd);
+  delay(espera);
+  while (esp01.available()) Serial.write(esp01.read());
+}
+
+void actualizarSemaforo() {
+  digitalWrite(ledVerde, (contador < limiteAviso));
+  digitalWrite(ledAmarillo, (contador >= limiteAviso && contador < limiteMaximo));
+  digitalWrite(ledRojo, (contador >= limiteMaximo));
+}
